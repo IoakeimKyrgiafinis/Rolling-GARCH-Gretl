@@ -1,0 +1,26 @@
+# How the choice of standard errors changes the confidence bands.
+# The estimates are the same; only their standard errors differ.
+set verbose off
+include rolling_garch.gfn
+open djclose --quiet
+series rr = 100 * ldiff(djclose)
+
+bundle base = _(window=500, step=50, output="none", verbose=0, progress=0)
+bundle Rr = rolling_garch(rr, _(vcv="robust") + base)
+bundle Rh = rolling_garch(rr, _(vcv="hessian") + base)
+bundle Ro = rolling_garch(rr, _(vcv="opg") + base)
+
+# standard error of persistence in each window: robust, Hessian, OPG
+matrix S = Rr.persistence[,2] ~ Rh.persistence[,2] ~ Ro.persistence[,2]
+cnameset(S, "robust hessian opg")
+# average over the windows where it could be computed
+matrix avg = zeros(1, 3)
+loop j = 1 .. 3 --quiet
+    avg[j] = meanc(selifr(S[,j], ok(S[,j])))
+endloop
+cnameset(avg, "robust hessian opg")
+printf "Average standard error of persistence:\n"
+print avg
+
+# the robust bands, drawn
+rolling_garch_plot(Rr, "display", "persistence")

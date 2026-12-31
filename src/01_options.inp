@@ -1,0 +1,81 @@
+# =====================================================================
+#  ROLLING GARCH
+#  Rolling and recursive estimation of GARCH-family models,
+#  built on the gig package.
+#
+#  Public functions
+#     rolling_garch        main function: rolling_garch(y, opts, X)
+#     rolling_garch_print  summary table for a result bundle
+#     rolling_garch_plot   (re)draw the composite plot of a result bundle
+#     GUI_rolling_garch    dialog-box entry point (Model > Time series)
+#
+#  The functions use the sample range that is current when they are
+#  called: select the full sample first to use all the data.
+# =====================================================================
+
+
+# ---------- private helpers -----------------------------------------
+
+# default options; any of these can be overridden via the opts bundle
+function bundle rg_defaults (void)
+    bundle d
+    d.model         = "garch"    # arch garch taylor gjr tarch narch aparch egarch
+    d.arch_order    = 1          # q, 1 or 2
+    d.garch_order   = 1          # p, 0 to 2 (ignored for ARCH)
+    d.dist          = "normal"   # normal t ged skewt skewged
+    d.include_const = 1          # constant in the mean equation
+    d.window        = 250        # window length (0 = half the sample)
+    d.step          = 10         # step (0 = automatic, about 100 windows)
+    d.roll          = "fixed"    # fixed recursive reverse
+    d.conf          = 0.95       # confidence level of the bands
+    d.vcv           = "robust"   # standard errors: robust (sandwich), hessian, opg
+    d.vol_forecast  = 1          # one-step-ahead variance forecasts
+    d.output        = "display"  # "display", "none" or a file name
+    d.layout        = "grid"     # "grid": one figure; "separate": one graph per panel
+    d.verbose       = 1          # 0 silent, 1 summary, 2 also each window
+    d.progress      = 1          # progress indicator during estimation
+    return d
+end function
+
+
+# option given as a name (case-insensitive) or as a numeric code;
+# returns the code, with base the code of the first name
+function scalar rg_code (bundle o, string key, strings names, int base)
+    if typename(o[key]) == "string"
+        string s = tolower(o[key])
+        matrix k = instrings(names, s)
+        errorif(rows(k) == 0, sprintf("rolling_garch: invalid value \"%s\" for option \"%s\"", s, key))
+        return k[1] - 1 + base
+    else
+        scalar v = o[key]
+        errorif(v != floor(v) || v < base || v > base + nelem(names) - 1, sprintf("rolling_garch: invalid code %g for option \"%s\"", v, key))
+        return v
+    endif
+end function
+
+
+# window limits (observation numbers) for each roll
+function matrix rg_windows (int T0, int T1, int window, int roll_type,
+                            int step)
+    scalar T = T1 - T0 + 1
+    errorif(window >= T, sprintf("rolling_garch: the window (%d) must be smaller than the sample (%d observations)", window, T))
+    scalar nroll = floor((T - window) / step) + 1
+    matrix W = zeros(nroll, 2)
+    loop i = 1 .. nroll --quiet
+        scalar k = (i - 1) * step
+        if roll_type == 1
+            scalar s = T0 + k
+            scalar e = s + window - 1
+        elif roll_type == 2
+            scalar s = T0
+            scalar e = T0 + window - 1 + k
+        else
+            scalar s = T0 + k
+            scalar e = T1
+        endif
+        W[i, 1] = s
+        W[i, 2] = e
+    endloop
+    return W
+end function
+

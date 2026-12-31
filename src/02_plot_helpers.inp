@@ -1,0 +1,109 @@
+# ---------- plot helpers --------------------------------------------
+
+# tidy one panel so the composite figure stays readable at any size,
+# including when it is saved from the graph window to a small page:
+# fixed font sizes, about four labels on the vertical axis and, for
+# daily or weekly data, the year only on the horizontal axis (other
+# data keep gretl's own date labels)
+function string rg_style (string buf, matrix v, int T)
+    string nl = sprintf("\n")
+    string extra = "set tics font \",8\"" ~ nl ~ "set title font \",10\"" ~ nl
+    matrix x = selifr(vec(v), ok(vec(v)))
+    if rows(x) > 1
+        scalar r = maxc(x) - minc(x)
+        if r > 0
+            scalar raw = r / 4
+            scalar mag = 10 ^ floor(log10(raw))
+            scalar f = raw / mag
+            scalar nice = (f <= 1) ? 1 : ((f <= 2) ? 2 : ((f <= 2.5) ? 2.5 : ((f <= 5) ? 5 : 10)))
+            extra = extra ~ sprintf("set ytics %.6g", nice * mag) ~ nl
+        endif
+    endif
+    string b = strsub(buf, "set grid" ~ nl, "set grid" ~ nl ~ extra)
+    # years: about four labels, one every k years
+    scalar peryear = ($pd == 52) ? 52 : 52 * $pd
+    scalar k = ceil(T / peryear / 4)
+    k = (k < 1) ? 1 : k
+    b = strsub(b, "set format x \"%Y-%m-%d\"", "set format x \"%Y\"")
+    b = strsub(b, "set xtics rotate by -45", "set xtics norotate" ~ nl ~ sprintf("set xtics %d", k * 31557600))
+    return b
+end function
+
+
+# plot specification (gnuplot commands) for one rolling quantity,
+# with a confidence band when a width is given
+function string rg_panel (matrix est, matrix wid, matrix at, int T0, int T,
+                          string ttl)
+    matrix Me = mshape(NA, T, 1)
+    Me[at - T0 + 1] = est
+    series rg_c = Me
+    series rg_c = interpol(rg_c)
+    string buf = ""
+    if rows(wid) == rows(est) && sum(ok(wid)) > 1
+        matrix Mw = mshape(NA, T, 1)
+        Mw[at - T0 + 1] = wid
+        series rg_w = Mw
+        series rg_w = interpol(rg_w)
+        bundle bd = _(center="rg_c", width="rg_w", style="fill")
+        bd.color = 0xCDCDCD
+        bundles BND = defarray(bd)
+        gnuplot rg_c --time-series --with-lines --bands=BND --outbuf=buf {set title "@ttl"; set ylabel ""; set xlabel ""; set grid;}
+    else
+        gnuplot rg_c --time-series --with-lines --outbuf=buf {set title "@ttl"; set ylabel ""; set xlabel ""; set grid;}
+    endif
+    matrix v = est
+    if rows(wid) == rows(est)
+        v = v | (est + wid) | (est - wid)
+    endif
+    return rg_style(buf, v, T)
+end function
+
+
+# composite plot of all panels: on screen or to a file
+function void rg_gridplot (strings P, strings PN, string dest, string title,
+                            int separate)
+    scalar n = nelem(P)
+    if n == 0 || dest == "none" || dest == ""
+        return
+    endif
+    if separate && n > 1
+        # one graph per panel; files get the panel name before the extension
+        loop i = 1 .. n --quiet
+            string out = dest
+            if dest != "display"
+                string tag = (i <= nelem(PN)) ? PN[i] : sprintf("%d", i)
+                if regsub(dest, ".*(\.[A-Za-z0-9]+)$", "") == ""
+                    out = regsub(dest, "(\.[A-Za-z0-9]+)$", "_" ~ tag ~ "\1")
+                else
+                    out = dest ~ "_" ~ tag
+                endif
+            endif
+            strings one = defarray(P[i])
+            rg_gridplot(one, PN, out, title, 0)
+        endloop
+        return
+    endif
+    scalar nc = (n <= 4) ? 2 : 3
+    scalar nr = ceil(n / nc)
+    scalar wd = (nc == 2) ? 1000 : 1200
+    scalar ht = (nr == 1) ? 400 : 250 * nr
+    if n == 1
+        string one = P[1]
+        catch gnuplot --inbuf=one --output="@dest"
+    elif $version >= 20242
+        catch gridplot P --cols=nc --width=wd --height=ht --title="@title" --output="@dest"
+    else
+        catch gridplot P --cols=nc --width=wd --height=ht --output="@dest"
+    endif
+    scalar err = $error
+    if err
+        string why = errmsg(err)
+        if strlen(why) > 0
+            printf "rolling_garch: the plot could not be sent to \"%s\" (%s)\n", dest, why
+        else
+            printf "rolling_garch: the plot could not be sent to \"%s\"\n", dest
+        endif
+    endif
+end function
+
+

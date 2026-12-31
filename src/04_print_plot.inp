@@ -1,0 +1,125 @@
+# ---------- summary table -------------------------------------------
+
+function void rolling_garch_print (bundle R)
+    matrix C = R.coeff
+    strings pn = R.names
+    matrix act = R.active
+    matrix failed = R.failed
+    scalar nroll = rows(C)
+    strings how = defarray("fixed window", "anchored at start (recursive)", "anchored at end (reverse recursive)")
+
+    printf "\nRolling GARCH estimation\n"
+    printf "========================\n"
+    printf "Model:            %s\n", R.model
+    printf "Variable:         %s\n", R.depvar
+    printf "Scheme:           %s, window %d, step %d\n", how[R.roll_type], R.window, R.step
+    printf "Windows:          %d estimated of %d\n", R.nok, nroll
+    if rows(failed) > 0
+        printf "Not converged:    %d window(s), first at roll %d\n", rows(failed), failed[1]
+    endif
+    printf "Bands:            %g%%\n", 100 * R.conf
+    if inbundle(R, "pers_formula")
+        printf "Persistence:      %s\n", R.pers_formula
+    endif
+    if inbundle(R, "vcv_type")
+        printf "Std. errors:      %s\n", R.vcv_type
+    endif
+    if R.options.vol_forecast && !inbundle(R, "var_forecast")
+        printf "Vol. forecasts:   not available for this model\n"
+    endif
+    printf "\nParameter estimates across windows:\n\n"
+    printf "%-14s %10s %10s %10s %10s\n", "parameter", "mean", "min", "max", "last"
+    loop m = 1 .. rows(act) --quiet
+        scalar j = act[m]
+        matrix v = selifr(C[, j], ok(C[, j]))
+        if rows(v) > 0
+            printf "%-14s %10.4f %10.4f %10.4f %10.4f\n", pn[j], meanc(v), minc(v), maxc(v), v[rows(v)]
+        endif
+    endloop
+    if inbundle(R, "persistence")
+        matrix P = R.persistence
+        matrix v = selifr(P[,1], ok(P[,1]))
+        printf "%-14s %10.4f %10.4f %10.4f %10.4f\n", "persistence", meanc(v), minc(v), maxc(v), v[rows(v)]
+    endif
+    printf "\n"
+end function
+
+
+# ---------- plot from a result bundle -------------------------------
+# Uses the results already stored in R: nothing is re-estimated.
+#
+# dest   "display" (default) or a file name; the extension sets the
+#        format (.png, .pdf, .svg, ...)
+# which  optional: the panels to draw, by name, separated by spaces or
+#        commas, e.g. "beta1" or "alpha1 beta1 persistence". Names are
+#        the parameter labels in R.names plus "persistence",
+#        "criteria" (AIC and BIC), "loglik" and "forecast"; R.plot_names
+#        lists those available. Omitted: the whole figure.
+
+function void rolling_garch_plot (bundle R, string dest[null],
+                                  string which[null], string layout[null])
+    if !exists(dest)
+        dest = "display"
+    elif dest == ""
+        dest = "display"
+    endif
+    errorif(!inbundle(R, "plots"), "rolling_garch_plot: the bundle contains no plots")
+    strings P = R.plots
+    string ttl = sprintf("Rolling %s", R.model)
+    strings PN = array(0)
+    if inbundle(R, "plot_names")
+        PN = R.plot_names
+    endif
+    # layout: as given, otherwise as in the original call
+    bundle lo = _(layout="grid")
+    if exists(layout)
+        if strlen(strstrip(layout)) > 0
+            lo.layout = layout
+        elif inbundle(R.options, "layout")
+            lo.layout = R.options.layout
+        endif
+    elif inbundle(R.options, "layout")
+        lo.layout = R.options.layout
+    endif
+    strings lcodes = defarray("grid", "separate")
+    scalar separate = rg_code(lo, "layout", lcodes, 0)
+
+    scalar all = 1
+    if exists(which)
+        all = (strlen(strstrip(which)) == 0)
+    endif
+    if all
+        rg_gridplot(P, PN, dest, ttl, separate)
+        return
+    endif
+
+    errorif(nelem(PN) == 0, "rolling_garch_plot: this result has no panel names; run rolling_garch() again to choose panels")
+    strings low = array(nelem(PN))
+    string avail = ""
+    loop i = 1 .. nelem(PN) --quiet
+        low[i] = tolower(PN[i])
+        avail = avail ~ ((i > 1) ? ", " : "") ~ PN[i]
+    endloop
+
+    strings want = strsplit(strsub(which, ",", " "))
+    strings S = array(0)
+    strings SN = array(0)
+    loop i = 1 .. nelem(want) --quiet
+        string w = tolower(want[i])
+        # a few aliases
+        if w == "aic" || w == "bic" || w == "ic"
+            w = "criteria"
+        elif w == "lnl" || w == "loglikelihood" || w == "log-likelihood"
+            w = "loglik"
+        elif w == "volatility" || w == "vol"
+            w = "forecast"
+        endif
+        matrix k = instrings(low, w)
+        errorif(rows(k) == 0, sprintf("rolling_garch_plot: no panel \"%s\"; available: %s", want[i], avail))
+        S += P[k[1]]
+        SN += PN[k[1]]
+    endloop
+    rg_gridplot(S, SN, dest, ttl, separate)
+end function
+
+

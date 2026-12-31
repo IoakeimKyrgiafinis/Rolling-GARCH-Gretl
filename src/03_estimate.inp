@@ -1,0 +1,326 @@
+# ---------- main function -------------------------------------------
+#
+#  bundle R = rolling_garch(y, opts, X)
+#
+#  y     dependent series (typically returns)
+#  opts  optional bundle of options; see rg_defaults() and the help
+#  X     optional list of extra regressors in the mean equation
+
+function bundle rolling_garch (series y, bundle opts[null], list X[null])
+
+    # ---- options: defaults, overridden by what the user gives
+    bundle o = rg_defaults()
+    if exists(opts)
+        strings known = getkeys(o)
+        strings given = getkeys(opts)
+        loop i = 1 .. nelem(given) --quiet
+            errorif(rows(instrings(known, given[i])) == 0, sprintf("rolling_garch: unknown option \"%s\"", given[i]))
+        endloop
+        o = opts + o
+    endif
+
+    strings mcodes = defarray("arch", "garch", "taylor", "gjr", "tarch", "narch", "aparch", "egarch")
+    strings dcodes = defarray("normal", "t", "ged", "skewt", "skewged")
+    strings rcodes = defarray("fixed", "recursive", "reverse")
+    scalar gtype     = rg_code(o, "model", mcodes, 0)
+    scalar dist      = rg_code(o, "dist", dcodes, 0)
+    scalar roll_type = rg_code(o, "roll", rcodes, 1)
+    # standard errors, with gig's codes 0 to 2 ("sandwich" also accepted)
+    if typename(o.vcv) == "string" && tolower(o.vcv) == "sandwich"
+        o.vcv = "robust"
+    endif
+    strings vcodes = defarray("robust", "hessian", "opg")
+    scalar vtype     = rg_code(o, "vcv", vcodes, 0)
+    strings gigv = defarray("sandwich", "hessian", "opg")
+
+    scalar q = o.arch_order
+    errorif(q != 1 && q != 2, "rolling_garch: arch_order must be 1 or 2")
+    scalar p = (gtype == 0) ? 0 : o.garch_order
+    errorif(p != 0 && p != 1 && p != 2, "rolling_garch: garch_order must be 0, 1 or 2")
+
+    scalar conf = (o.conf > 1) ? o.conf / 100 : o.conf      # accept 95 or 0.95
+    errorif(conf < 0.5 || conf >= 1, "rolling_garch: conf must be at least 0.5 and below 1 (or 50 to 99 in percent)")
+    scalar zc = invcdf(z, 0.5 + conf / 2)
+
+    scalar verbose  = o.verbose
+    scalar progress = o.progress && verbose < 2
+    scalar want_fc  = o.vol_forecast
+    string dest     = o.output
+    strings lcodes = defarray("grid", "separate")
+    scalar separate = rg_code(o, "layout", lcodes, 0)
+
+    list MX = X
+    if o.include_const
+        MX = const X
+    endif
+    errorif(nelem(MX) == 0, "rolling_garch: the mean equation needs a constant or at least one regressor")
+
+    # ---- windows
+    scalar T0 = $t1
+    scalar T1 = $t2
+    scalar T  = T1 - T0 + 1
+    scalar window = (o.window > 0) ? o.window : floor(T / 2)
+    errorif(window < 30, "rolling_garch: the window must contain at least 30 observations")
+    scalar step = o.step
+    if step <= 0
+        scalar step = floor((T - window) / 100)
+        step = (step < 1) ? 1 : step
+    endif
+    matrix W = rg_windows(T0, T1, window, roll_type, step)
+    scalar nroll = rows(W)
+
+    # ---- model label
+    strings mn = defarray("ARCH", "GARCH", "Taylor/Schwert GARCH", "GJR", "TARCH", "NARCH", "APARCH", "EGARCH")
+    strings dn = defarray("normal", "Student t", "GED", "skewed t", "skewed GED")
+    if gtype == 0
+        string mlabel = sprintf("ARCH(%d), %s errors", q, dn[dist + 1])
+    else
+        string mlabel = sprintf("%s(%d,%d), %s errors", mn[gtype + 1], p, q, dn[dist + 1])
+    endif
+
+    # persistence has a simple linear form for ARCH, GARCH and GJR
+    # (for GJR the gammas count one half)
+    scalar do_pers = (gtype == 0 || gtype == 1 || gtype == 3)
+
+    # gig's one-step variance forecast is reliable for GARCH and GJR only
+    # (unavailable for EGARCH, unreliable when the variance power term
+    # differs from 2, and it needs at least one GARCH term)
+    scalar do_fc = want_fc && (gtype == 1 || gtype == 3) && p >= 1
+    if want_fc && !do_fc && verbose > 0
+        printf "rolling_garch: volatility forecasts are only available for GARCH and GJR models with garch_order >= 1; skipped\n"
+    endif
+
+    if verbose > 0
+        printf "rolling_garch: %s, %d windows of %d observations (step %d)\n", mlabel, nroll, window, step
+    endif
+
+    # ---- estimation
+    matrix Cm = {}
+    matrix Sm = {}
+    matrix Lm = mshape(NA, nroll, 4)      # loglik, AIC, BIC, HQC
+    matrix Pm = mshape(NA, nroll, 2)      # persistence, std. error
+    matrix Fm = mshape(NA, nroll, 1)      # one-step variance forecast
+    matrix act = {}
+    matrix wts = {}
+    matrix failed = {}
+    scalar nok = 0
+    scalar mk = 0
+    scalar vk = 0
+    strings mnames = array(0)
+    scalar shown = 0
+
+    loop i = 1 .. nroll --quiet
+        smpl full
+        smpl W[i,1] W[i,2]
+
+        bundle b = gig_setup(y, gtype, MX, null, 0)
+        gig_set_pq(&b, p, q)
+        gig_set_dist(&b, dist)
+        gig_set_vcvtype(&b, gigv[vtype + 1])
+        catch gig_estimate(&b, (verbose > 1) ? 1 : 0)
+        scalar err = $error
+
+        if err == 0 && b["errcode"] == 0
+            matrix cv = b["coeff"]
+            matrix sv = b["stderr"]
+            matrix av = b["active"]
+            matrix cr = b["criteria"]
+            if nok == 0
+                Cm = mshape(NA, nroll, rows(cv))
+                Sm = mshape(NA, nroll, rows(cv))
+                act = av
+                mk = b["mk"]
+                vk = b["vk"]
+                string mxn = b["mXnames"]
+                mnames = strsplit(strsub(mxn, ",", " "))
+                # weights of the persistence measure in the coefficient vector
+                wts = zeros(rows(cv), 1)
+                if do_pers
+                    loop j = 1 .. q --quiet
+                        wts[mk + vk + j] = 1
+                        if gtype == 3
+                            wts[mk + vk + q + j] = 0.5
+                        endif
+                    endloop
+                    loop j = 1 .. p --quiet
+                        wts[mk + vk + 2*q + j] = 1
+                    endloop
+                endif
+            endif
+            matrix sfull = mshape(NA, rows(cv), 1)
+            sfull[av] = sv
+            Cm[i, ] = cv'
+            Sm[i, ] = sfull'
+            Lm[i, ] = cr'
+            if do_pers
+                matrix V = b["vcv"]
+                matrix g = wts[av]
+                Pm[i, 1] = wts' * cv
+                if rows(V) == rows(g)
+                    scalar pv = g' * V * g
+                    Pm[i, 2] = (pv > 0) ? sqrt(pv) : NA
+                endif
+            endif
+            if do_fc
+                matrix ff = {}
+                catch ff = gig_var_fcast(&b, 1, 1)
+                if $error == 0 && rows(ff) > 0
+                    Fm[i] = ff[1, 1]
+                endif
+            endif
+            nok++
+        else
+            failed |= i
+        endif
+
+        # progress indicator, updated every 5 per cent
+        if progress
+            scalar pc = 5 * floor(20 * i / nroll)
+            if pc > shown || i == 1
+                printf "rolling_garch: estimating... %3d%% (%d of %d windows)\r", pc, i, nroll
+                flush
+                shown = pc
+            endif
+        endif
+    endloop
+    if progress
+        printf "\n"
+    endif
+
+    smpl T0 T1
+    errorif(nok == 0, "rolling_garch: no window could be estimated; try a longer window or a simpler model")
+    if verbose > 0
+        printf "rolling_garch: %d of %d windows estimated successfully\n", nok, nroll
+    endif
+
+    # ---- parameter labels, in gig's storage order
+    strings pn = array(0)
+    loop j = 1 .. mk --quiet
+        if j <= nelem(mnames)
+            pn += mnames[j]
+        else
+            pn += sprintf("mean%d", j)
+        endif
+    endloop
+    loop j = 1 .. vk --quiet
+        pn += (vk == 1) ? "omega" : sprintf("omega%d", j - 1)
+    endloop
+    loop j = 1 .. q --quiet
+        pn += sprintf("alpha%d", j)
+    endloop
+    loop j = 1 .. q --quiet
+        pn += sprintf("gamma%d", j)
+    endloop
+    loop j = 1 .. p --quiet
+        pn += sprintf("beta%d", j)
+    endloop
+    pn += "delta"
+    if dist == 1 || dist == 2
+        pn += "nu"
+    elif dist >= 3
+        pn += "nu"
+        pn += "xi"
+    endif
+    loop j = 1 .. (cols(Cm) - nelem(pn)) --quiet
+        pn += sprintf("extra%d", j)
+    endloop
+
+    # estimates are placed at the window end (fixed, recursive)
+    # or at the window start (reverse)
+    matrix at = (roll_type == 3) ? W[,1] : W[,2]
+
+    # ---- plot specifications (one panel each)
+    strings P = array(0)
+    strings PN = array(0)       # panel names, for rolling_garch_plot()
+    string cl = sprintf("%g%% band", 100 * conf)
+    loop m = 1 .. rows(act) --quiet
+        scalar j = act[m]
+        if sum(ok(Cm[,j])) > 1
+            P += rg_panel(Cm[,j], zc * Sm[,j], at, T0, T, sprintf("%s (%s)", pn[j], cl))
+            PN += pn[j]
+        endif
+    endloop
+    # what persistence is, in terms of the parameter labels
+    string pform = ""
+    if do_pers
+        loop j = 1 .. q --quiet
+            pform = pform ~ ((j > 1) ? " + " : "") ~ pn[mk + vk + j]
+        endloop
+        if gtype == 3
+            loop j = 1 .. q --quiet
+                pform = pform ~ " + " ~ pn[mk + vk + q + j] ~ "/2"
+            endloop
+        endif
+        loop j = 1 .. p --quiet
+            pform = pform ~ " + " ~ pn[mk + vk + 2*q + j]
+        endloop
+    endif
+    if do_pers && sum(ok(Pm[,1])) > 1
+        P += rg_panel(Pm[,1], zc * Pm[,2], at, T0, T, sprintf("persistence = %s (%s)", pform, cl))
+        PN += "persistence"
+    endif
+    # information criteria: AIC and BIC in one panel
+    matrix Ma = mshape(NA, T, 1)
+    matrix Mb = mshape(NA, T, 1)
+    Ma[at - T0 + 1] = Lm[,2]
+    Mb[at - T0 + 1] = Lm[,3]
+    series AIC = Ma
+    series BIC = Mb
+    series AIC = interpol(AIC)
+    series BIC = interpol(BIC)
+    string buf = ""
+    gnuplot AIC BIC --time-series --with-lines --outbuf=buf {set title "AIC and BIC"; set ylabel ""; set xlabel ""; set grid; set key top left font ",8";}
+    P += rg_style(buf, Lm[,2:3], T)
+    PN += "criteria"
+    P += rg_panel(Lm[,1], {}, at, T0, T, "log-likelihood")
+    PN += "loglik"
+    if do_fc && sum(ok(Fm)) > 1
+        P += rg_panel(sqrt(Fm), {}, at, T0, T, "volatility forecast (std. dev.)")
+        PN += "forecast"
+    endif
+
+    # ---- results
+    bundle R = null
+    R.method      = "GARCH (gig)"
+    R.model       = mlabel
+    R.depvar      = argname(y)
+    R.T0          = T0
+    R.T1          = T1
+    R.window      = window
+    R.roll_type   = roll_type
+    R.step        = step
+    R.conf        = conf
+    strings vlab = defarray("robust (sandwich)", "Hessian", "OPG")
+    R.vcv_type    = vlab[vtype + 1]
+    R.starts      = W[,1]
+    R.ends        = W[,2]
+    R.coeff       = Cm
+    R.stderr      = Sm
+    R.names       = pn
+    R.active      = act
+    R.criteria    = Lm
+    R.crit_names  = defarray("loglik", "AIC", "BIC", "HQC")
+    R.nok         = nok
+    R.failed      = failed
+    R.plots       = P
+    R.plot_names  = PN
+    R.options     = o
+    R.options.window = window
+    R.options.step   = step
+    if do_pers
+        R.persistence = Pm
+        R.pers_formula = pform
+    endif
+    if do_fc
+        R.var_forecast = Fm
+    endif
+
+    if verbose > 0
+        rolling_garch_print(R)
+    endif
+    rg_gridplot(P, PN, dest, sprintf("Rolling %s", mlabel), separate)
+
+    return R
+end function
+
+

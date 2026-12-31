@@ -1,0 +1,8 @@
+# made by build.inp
+rolling_garch.gfn
+rolling_garch.zip
+# plots written by the examples and checks
+*.plt
+examples/*.png
+examples/*.pdf
+validation/out/

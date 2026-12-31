@@ -1,0 +1,16 @@
+author = Ioakeim Kyrgiafinis and Theodore Panagiotidis
+email = makiskirgiafinis@gmail.com
+version = 1.1
+date = 2026-12-11
+description = Rolling and recursive estimation of GARCH-family models (via gig), with confidence bands, persistence, information criteria and volatility forecasts
+public = GUI_rolling_garch rolling_garch rolling_garch_print rolling_garch_plot
+gui-main = GUI_rolling_garch
+ui-maker = rolling_garch_ui
+menu-attachment = MAINWIN/Model/TSModels
+help = rolling_garch_help.md
+sample-script = rolling_garch_sample.inp
+data-requirement = needs-time-series-data
+min-version = 2023c
+depends = gig
+tags = C22 C58
+label = Rolling GARCH

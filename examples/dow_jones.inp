@@ -1,0 +1,27 @@
+# Rolling GARCH on daily Dow Jones returns, 1980-1989.
+# Install the package first, then run this script in gretl.
+set verbose off
+include rolling_garch.gfn
+open djclose --quiet
+series rr = 100 * ldiff(djclose)
+
+# 1. the defaults: GARCH(1,1), normal errors, a fixed window of 250
+#    observations moved 10 at a time, robust standard errors, 95% bands
+bundle R = rolling_garch(rr)
+
+# 2. the same results, each panel as a graph of its own
+rolling_garch_plot(R, "display", "", "separate")
+
+# 3. only the panels you name, saved to files
+#    (dj_alpha1.png, dj_beta1.png, dj_persistence.png)
+rolling_garch_plot(R, "dj.png", "alpha1 beta1 persistence", "separate")
+
+# 4. GJR(1,1) with Student t errors on recursive windows starting at
+#    1000 observations: do bad news raise volatility more than good news?
+bundle G = rolling_garch(rr, _(model="gjr", dist="t", roll="recursive", window=1000, step=25))
+rolling_garch_plot(G, "display", "gamma1 persistence")
+
+# 5. the stored results, one row per window
+matrix pers = G.persistence      # estimate and standard error
+matrix ends = G.ends             # last observation of each window
+printf "Persistence (%s) on the full sample: %.3f\n", G.pers_formula, pers[rows(pers), 1]

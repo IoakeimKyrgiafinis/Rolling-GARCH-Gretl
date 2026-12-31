@@ -1,0 +1,11 @@
+# Makes the plots shown in README.md. In gretl, set the working
+# directory to this folder (File > Working directory) and run it, or
+# use: gretlcli -b make_images.inp with gretl's working directory
+# set to this folder.
+set verbose off
+include rolling_garch.gfn
+open djclose --quiet
+series rr = 100 * ldiff(djclose)
+# windows of 1000 days (about four years) give steadier estimates
+bundle R = rolling_garch(rr, _(window=1000, output="images/rolling.png", progress=0))
+rolling_garch_plot(R, "images/persistence.png", "persistence")

@@ -1,0 +1,21 @@
+# Builds rolling_garch.gfn from the parts in src/.
+# Open a terminal in this folder and run:  gretlcli -b build.inp
+# (or open this file in gretl, set the working directory to this
+# folder under File > Working directory, and run it)
+set verbose off
+include gig.gfn
+string code = ""
+strings parts = defarray("01_options", "02_plot_helpers", "03_estimate", \
+  "04_print_plot", "05_gui")
+loop i=1..nelem(parts)
+    code ~= readfile(sprintf("src/%s.inp", parts[i]))
+endloop
+# the joined code goes to gretl's own folder, not to this one
+string tmp = $dotdir ~ "rolling_garch_build.inp"
+outfile @tmp
+    printf "%s", code
+end outfile
+include @tmp
+remove(tmp)
+makepkg rolling_garch.gfn
+print "Built rolling_garch.gfn. Install it with File > Function packages > Install local package."

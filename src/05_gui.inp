@@ -1,0 +1,48 @@
+# ---------- GUI entry point -----------------------------------------
+
+function bundle GUI_rolling_garch (series y "Dependent variable",
+                                   list X[null] "Mean regressors (optional)",
+                                   bool include_const[1] "Include a constant in the mean equation",
+                                   int gtype[0:7:1] "GARCH model" {"ARCH", "GARCH", "Taylor/Schwert GARCH", "GJR", "Zakoian's TARCH", "NARCH", "APARCH", "EGARCH"},
+                                   int arch_order[1:2:1] "ARCH order (q)",
+                                   int garch_order[0:2:1] "GARCH order (p)",
+                                   int dist[0:4:0] "Error density" {"Normal", "Student t", "GED", "Skewed t", "Skewed GED"},
+                                   int window[30:100000:250] "Window length (observations)",
+                                   int roll_type[1:3:1] "Rolling type" {"Fixed window", "Anchored at start (recursive)", "Anchored at end (reverse recursive)"},
+                                   int step[1:1000:10] "Step size (observations)",
+                                   int conf[50:99:95] "Confidence level of the bands (%)",
+                                   int vcv[0:2:0] "Standard errors" {"Robust (sandwich)", "Hessian", "OPG"},
+                                   int plots[0:2:1] "Plots" {"No plots", "One combined figure", "Separate graphs"},
+                                   bool vol_fcast[1] "Compute one-step-ahead volatility forecasts (GARCH and GJR only)")
+
+    bundle o
+    o.model         = gtype
+    o.arch_order    = arch_order
+    o.garch_order   = garch_order
+    o.dist          = dist
+    o.include_const = include_const
+    o.window        = window
+    o.roll          = roll_type
+    o.step          = step
+    o.conf          = conf / 100
+    o.vcv           = vcv
+    o.vol_forecast  = vol_fcast
+    o.output        = plots ? "display" : "none"
+    o.layout        = (plots == 2) ? "separate" : "grid"
+    o.verbose       = 0
+    o.progress      = 1
+
+    bundle R = rolling_garch(y, o, X)
+    R.depvar = argname(y)
+    rolling_garch_print(R)
+    return R
+end function
+
+
+# ---------- dialog box fine-tuning (ui-maker) ------------------------
+
+function bundle rolling_garch_ui (void)
+    bundle b
+    b["X"] = _(exclude="y", no_const=1)
+    return b
+end function

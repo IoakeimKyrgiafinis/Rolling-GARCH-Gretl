@@ -1,0 +1,33 @@
+set verbose off
+include rolling_garch.gfn
+
+# Rolling GARCH: sample script
+# daily Dow Jones returns, 1980-1989
+open djclose --quiet
+series rr = 100 * ldiff(djclose)
+
+# The defaults are GARCH(1,1) with normal errors, a fixed window of
+# 250 observations moved 10 at a time, 95% bands and a plot on screen:
+#     bundle R = rolling_garch(rr)
+# Options are given in a bundle; anything left out keeps its default.
+# This script uses larger steps than the defaults so that it runs fast.
+
+# 1. GARCH(1,1), fixed window of 250 observations, moved 50 at a time
+bundle R1 = rolling_garch(rr, _(step=50))
+
+# 2. GJR(1,1) with Student t errors, recursive (anchored at start)
+#    windows starting at 1000 observations, 90% bands, OPG standard
+#    errors, no plot
+bundle opts = _(model="gjr", dist="t", roll="recursive", window=1000, step=100, conf=0.90, vcv="opg", output="none")
+bundle R2 = rolling_garch(rr, opts)
+
+# the plot can be redrawn from the stored results, on screen or to a
+# file whose extension sets the format (.png, .pdf, .svg, ...), whole
+# or only the panels you name
+rolling_garch_plot(R2)
+rolling_garch_plot(R2, "display", "alpha1 gamma1 beta1")
+
+# results are stored in the bundle, one row per window
+matrix C = R2.coeff
+strings names = R2.names
+print names
